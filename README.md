@@ -126,7 +126,12 @@ entry_hash = SHA256(prev_hash | stream_id | event_id | occurred_at_utc | actor |
 
 ## Proof it works
 
-`go test ./...` in each module. Integration tests need `LS_TEST_DATABASE_URL`, e.g. `postgres://logsentinel:logsentinel@localhost:5433/logsentinel?sslmode=disable`. Point it at a **dev or test database only**, because the lab-scenario tests reset `demo-*` streams.
+`go test ./...` in each module. Integration tests need `LS_TEST_DATABASE_URL` pointing at a **separate test database**, never the one a running app uses (tests rewrite demo streams, and the running app would then rightly report its backup copy as diverged):
+
+```bash
+docker exec full-stack-learning-db-1 psql -U logsentinel -c "CREATE DATABASE logsentinel_test"   # once
+export LS_TEST_DATABASE_URL="postgres://logsentinel:logsentinel@localhost:5433/logsentinel_test?sslmode=disable"
+```
 
 | Suite | What it proves |
 |---|---|
