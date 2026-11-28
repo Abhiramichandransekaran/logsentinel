@@ -38,7 +38,8 @@ func main() {
 }
 
 func run() error {
-	addr := env("LS_ADDR", ":8080")
+	// Hosting platforms (Render, Railway, Fly) announce the port in $PORT.
+	addr := env("LS_ADDR", ":"+env("PORT", "8080"))
 	dbURL := env("DATABASE_URL", "postgres://logsentinel:logsentinel@localhost:5433/logsentinel?sslmode=disable")
 	dataDir := env("LS_DATA_DIR", "./data")
 	keysFile := env("LS_KEYS_FILE", "./config/keys.dev.json")
@@ -54,7 +55,15 @@ func run() error {
 	_, port, _ := net.SplitHostPort(addr)
 	selfURL := env("LS_SELF_URL", "http://127.0.0.1:"+port)
 
-	keys, err := sigauth.LoadKeyring(keysFile)
+	// Production: secrets come from the LS_KEYS_JSON environment variable and
+	// never from the repository. Development: config/keys.dev.json.
+	var keys *sigauth.Keyring
+	if raw := os.Getenv("LS_KEYS_JSON"); raw != "" {
+		keys, err = sigauth.ParseKeyring([]byte(raw))
+		keysFile = "$LS_KEYS_JSON"
+	} else {
+		keys, err = sigauth.LoadKeyring(keysFile)
+	}
 	if err != nil {
 		return fmt.Errorf("load keys: %w", err)
 	}

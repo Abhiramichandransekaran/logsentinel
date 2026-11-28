@@ -28,6 +28,8 @@ WORKDIR /app
 COPY --from=api /out/ /app/bin/
 COPY --from=web /src/02-frontend/dist /app/web
 COPY 03-backend/logsentinel/config /app/config
+# Sensible defaults so a host only needs DATABASE_URL (and LS_KEYS_JSON in production).
+ENV LS_WEB_DIR=/app/web LS_KEYS_FILE=/app/config/keys.dev.json LS_DATA_DIR=/data
 USER sentinel
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=3s CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1

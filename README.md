@@ -52,8 +52,22 @@ The schema migration is **additive only** (`CREATE … IF NOT EXISTS`, `ADD COLU
 | `LS_SKEW` | `5m` | signature timestamp window |
 | `LS_LAB_ENABLED` | `true` | set `false` in production |
 | `LS_WEB_DIR` | `../../02-frontend/dist` | built UI |
+| `LS_KEYS_JSON` | (unset) | production keyring as JSON; overrides `LS_KEYS_FILE` |
 
 ---
+
+## Deploy online (Render, one link)
+
+The repository includes a [`render.yaml`](render.yaml) blueprint: one Docker web service plus a managed PostgreSQL.
+
+1. On [render.com](https://render.com), choose **New → Blueprint** and select this repository. Render builds the `Dockerfile` and creates the database.
+2. In the service's **Environment** tab, set **`LS_KEYS_JSON`** to your production keyring. It uses the same format as `config/keys.dev.json`, but with long random secrets. **Never use the dev keys in production**; they are public in this repository.
+3. Open the service URL and sign in with a demo account. Set `LS_DEMO_USERS=false` once you create real users.
+
+Notes:
+* The app reads `$PORT` automatically and serves the UI and API from one origin, so session cookies stay first-party (`LS_COOKIE_SECURE=true` is set for HTTPS).
+* Free tiers sleep when idle (the first request takes about 30 s) and have no persistent disk. That is fine: on every start, LogSentinel rebuilds its sealed backup files from PostgreSQL and verifies them.
+* Any Docker host works the same way (Railway, Fly.io, a VM): provide `DATABASE_URL` and `LS_KEYS_JSON`.
 
 ## Sign-in and roles
 

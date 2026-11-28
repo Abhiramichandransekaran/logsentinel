@@ -80,11 +80,20 @@ func LoadKeyring(path string) (*Keyring, error) {
 	if err != nil {
 		return nil, err
 	}
+	kr, err := ParseKeyring(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return kr, nil
+}
+
+// ParseKeyring parses {"keys":[...]} JSON (e.g. from a secret environment variable).
+func ParseKeyring(raw []byte) (*Keyring, error) {
 	var f struct {
 		Keys []Key `json:"keys"`
 	}
 	if err := json.Unmarshal(raw, &f); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+		return nil, fmt.Errorf("parse keyring: %w", err)
 	}
 	return NewKeyring(f.Keys)
 }
