@@ -10,6 +10,8 @@ LogSentinel is a full-stack security platform. Services and simulated agents sen
  analyst ──bearer──▶ /v1/forensics/{verify, anomalies, timeline} ──▶ React workbench
 ```
 
+**Live demo:** https://logsentinel-s7p8.onrender.com. Click a demo account on the sign-in page. It runs on a free plan, so the first visit after idle takes about 30 seconds to wake up.
+
 | Workspace | What it contains |
 |---|---|
 | [`01-cybersecurity/sigauth`](01-cybersecurity/sigauth) | HMAC-SHA256 request signing, skew window, nonce replay cache, RBAC scopes. [Threat model](01-cybersecurity/THREAT-MODEL.md) |
