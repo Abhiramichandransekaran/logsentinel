@@ -1,0 +1,8 @@
+{
+  "_comment": "DEVELOPMENT CREDENTIALS ONLY. In production load secrets from a secret manager and rotate them. Scopes: ingest = append events (HMAC-signed only); read = query; audit = verify chains; lab = attack lab on demo- streams.",
+  "keys": [
+    { "id": "agent-ingest", "secret": "dev-ingest-7c1e4b9a2f6d0835", "scopes": ["ingest"] },
+    { "id": "analyst",      "secret": "dev-analyst-3a9f2c71e0b4d658", "scopes": ["read", "audit"], "bearer": true },
+    { "id": "lab-admin",    "secret": "dev-labadmin-5e8d1f0a4c7b2963", "scopes": ["read", "audit", "lab"], "bearer": true }
+  ]
+}

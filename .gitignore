@@ -1,0 +1,10 @@
+node_modules/
+02-frontend/dist/
+03-backend/logsentinel/bin/
+03-backend/logsentinel/data/
+*.exe
+.env.local
+
+# runtime log data (segment files and sparse indexes)
+*.seg
+*.idx

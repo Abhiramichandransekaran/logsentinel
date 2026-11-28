@@ -1,0 +1,43 @@
+# LogSentinel - one command roll-out:
+#   docker compose up --build        -> http://localhost:8080
+# Only the dev database:
+#   docker compose up -d db          -> postgres://logsentinel:logsentinel@localhost:5433/logsentinel
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: logsentinel
+      POSTGRES_PASSWORD: logsentinel
+      POSTGRES_DB: logsentinel
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U logsentinel"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://logsentinel:logsentinel@db:5432/logsentinel?sslmode=disable
+      LS_ADDR: ":8080"
+      LS_DATA_DIR: /data
+      LS_KEYS_FILE: /app/config/keys.dev.json
+      LS_WEB_DIR: /app/web
+      LS_LAB_ENABLED: "true"
+      LS_DEMO_USERS: "true"      # seeds + advertises demo accounts; set "false" in production
+      LS_COOKIE_SECURE: "false"  # set "true" when served over HTTPS
+    ports:
+      - "8080:8080"
+    volumes:
+      - segdata:/data
+
+volumes:
+  pgdata:
+  segdata:
