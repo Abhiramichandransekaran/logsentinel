@@ -67,12 +67,9 @@ export default function App() {
     let stop = false
     const sweep = async () => {
       const list = await api.streams().catch(() => [])
-      const out: Record<string, boolean> = {}
-      for (const s of list) {
-        if (stop) return
-        out[s.stream_id] = await api.verify(s.stream_id).then((r) => r.valid).catch(() => true)
-      }
-      if (!stop) setIntegrity(out)
+      // verify all streams in parallel so the tile fills in within a second or two
+      const res = await Promise.all(list.map((s) => api.verify(s.stream_id).then((r) => [s.stream_id, r.valid] as const).catch(() => [s.stream_id, true] as const)))
+      if (!stop) setIntegrity(Object.fromEntries(res))
     }
     sweep()
     const id = setInterval(sweep, 15000)
@@ -151,7 +148,7 @@ export default function App() {
           <span className="live-pill"><span className="dot live" /> Live · refreshing every 3 s</span>
         </header>
         <main className="main">
-          {current.id !== 'guide' && current.id !== 'users' && <Kpis stats={stats.data} anomalies={anomalies.data} integrity={integ} />}
+          {current.id !== 'guide' && current.id !== 'users' && <Kpis stats={stats.data} anomalies={anomalies.data} integrity={integ} canAudit={can('audit')} />}
           {current.id === 'overview' && <Overview anomalies={anomalies} reloadAnomalies={anomalies.refresh} params={params} setParams={setParams} stats={stats.data} onGo={setPage} canLab={can('lab')} />}
           {current.id === 'stream' && <LiveStream streams={streamIds} anomalies={anomalies.data} />}
           {current.id === 'integrity' && <Integrity streams={streams.data ?? []} known={integrity} onIntegrity={(r) => setIntegrity((x) => ({ ...x, ...r }))} />}

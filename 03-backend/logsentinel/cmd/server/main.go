@@ -96,7 +96,9 @@ func run() error {
 		WebDir:         webDir,
 		Version:        version,
 		CookieSecure:   env("LS_COOKIE_SECURE", "false") == "true",
-		DemoUsers:      demoUsers,
+		// On Render (which sets RENDER=true) traffic always arrives via its Cloudflare edge.
+		TrustProxy: env("LS_TRUST_PROXY", map[bool]string{true: "true", false: "false"}[os.Getenv("RENDER") == "true"]) == "true",
+		DemoUsers:  demoUsers,
 	})
 	hs := &http.Server{Addr: addr, Handler: srv.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 3 * time.Minute, IdleTimeout: 2 * time.Minute}
 

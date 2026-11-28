@@ -79,6 +79,7 @@ const (
 	limitWindow  = 10 * time.Minute
 	limitPerUser = 5
 	limitPerIP   = 20
+	limitPerName = 10 // same username from any number of addresses
 )
 
 func (l *loginLimiter) recent(key string, now time.Time) []time.Time {
@@ -99,7 +100,7 @@ func (l *loginLimiter) recent(key string, now time.Time) []time.Time {
 func (l *loginLimiter) blocked(ip, user string, now time.Time) (time.Duration, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for key, max := range map[string]int{"u|" + ip + "|" + user: limitPerUser, "i|" + ip: limitPerIP} {
+	for key, max := range map[string]int{"u|" + ip + "|" + user: limitPerUser, "i|" + ip: limitPerIP, "n|" + user: limitPerName} {
 		if ts := l.recent(key, now); len(ts) >= max {
 			return limitWindow - now.Sub(ts[len(ts)-max]), true
 		}
@@ -113,7 +114,7 @@ func (l *loginLimiter) fail(ip, user string, now time.Time) {
 	if len(l.hits) > 100_000 {
 		l.hits = map[string][]time.Time{}
 	}
-	for _, key := range []string{"u|" + ip + "|" + user, "i|" + ip} {
+	for _, key := range []string{"u|" + ip + "|" + user, "i|" + ip, "n|" + user} {
 		l.hits[key] = append(l.recent(key, now), now)
 	}
 }
@@ -122,6 +123,7 @@ func (l *loginLimiter) reset(ip, user string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.hits, "u|"+ip+"|"+user)
+	delete(l.hits, "n|"+user)
 }
 
 // ---- handlers ------------------------------------------------------------------

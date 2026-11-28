@@ -43,7 +43,7 @@ const RULE_LABEL: Record<string, string> = {
   privilege_escalation_then_data_access: 'Priv-esc → data access',
 }
 
-export function Kpis({ stats, anomalies, integrity }: { stats: Stats | null; anomalies: Anomalies | null; integrity: { ok: number; bad: number; total: number } | null }) {
+export function Kpis({ stats, anomalies, integrity, canAudit = true }: { stats: Stats | null; anomalies: Anomalies | null; integrity: { ok: number; bad: number; total: number } | null; canAudit?: boolean }) {
   const m = stats?.metrics
   const crit = anomalies?.incidents.filter((i) => i.severity === 'critical').length ?? 0
   const inc = anomalies?.incidents.length ?? 0
@@ -59,8 +59,8 @@ export function Kpis({ stats, anomalies, integrity }: { stats: Stats | null; ano
       <Tile icon={<Database size={15} />} label="Events protected" value={stats ? fmtNum(stats.totals.events) : '—'} foot={`from ${stats?.totals.streams ?? 0} systems`} />
       <Tile icon={<Link2 size={15} />} label="Chain integrity" tone={integrity ? (integrity.bad ? 'tone-alert' : 'tone-ok') : undefined}
         color={integrity ? (integrity.bad ? 'var(--critical)' : 'var(--good)') : undefined}
-        value={integrity ? (integrity.bad ? `${integrity.bad} broken` : 'Intact') : '—'}
-        foot={integrity ? `${integrity.ok}/${integrity.total} streams verified` : 'checked by auditors'} />
+        value={integrity ? (integrity.bad ? `${integrity.bad} broken` : 'Intact') : canAudit ? 'Verifying…' : '—'}
+        foot={integrity ? `${integrity.ok}/${integrity.total} streams verified` : canAudit ? 'checking every record…' : 'available to auditors'} />
       <Tile icon={<Siren size={15} />} label="Open incidents" tone={crit ? 'tone-alert' : inc ? undefined : 'tone-ok'} value={anomalies ? inc : '—'}
         foot={crit > 0 ? <span className="badge st-critical">{crit} critical</span> : 'none critical'} />
       <Tile icon={<ShieldX size={15} />} label="Blocked at the gate" value={m ? fmtNum(m.rejected_total) : '—'} foot="forged, replayed or unauthorised" />

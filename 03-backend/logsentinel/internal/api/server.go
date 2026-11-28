@@ -26,6 +26,7 @@ type Config struct {
 	WebDir         string // built frontend (optional)
 	Version        string
 	CookieSecure   bool // set the Secure flag on session cookies (behind TLS)
+	TrustProxy     bool // take the client IP from the edge proxy (Cloudflare/Render) headers
 	DemoUsers      bool // seeded demo accounts are advertised on the sign-in page
 }
 
@@ -39,6 +40,7 @@ type Server struct {
 }
 
 func New(st *store.Store, auth *sigauth.Verifier, cfg Config) *Server {
+	trustProxy = cfg.TrustProxy
 	return &Server{Store: st, Auth: auth, Cfg: cfg, Metrics: NewMetrics(), limiter: &loginLimiter{hits: map[string][]time.Time{}}}
 }
 
@@ -160,7 +162,24 @@ func (s *Server) authFail(w http.ResponseWriter, r *http.Request, res *sigauth.R
 	writeErr(w, ae.Status, ae.Code, ae.Msg)
 }
 
+// trustProxy is set once at startup; only enable it when the app is reachable
+// exclusively through a proxy that overwrites these headers (e.g. Render behind
+// Cloudflare). Otherwise clients could spoof their address.
+var trustProxy bool
+
 func remoteIP(r *http.Request) string {
+	if trustProxy {
+		for _, h := range []string{"CF-Connecting-IP", "True-Client-IP"} {
+			if ip := net.ParseIP(strings.TrimSpace(r.Header.Get(h))); ip != nil {
+				return ip.String()
+			}
+		}
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			if ip := net.ParseIP(strings.TrimSpace(strings.Split(xff, ",")[0])); ip != nil {
+				return ip.String()
+			}
+		}
+	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
