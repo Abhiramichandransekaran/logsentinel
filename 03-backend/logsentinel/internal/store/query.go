@@ -164,6 +164,9 @@ type TamperResult struct {
 func (s *Store) Tamper(ctx context.Context, stream string, seq int64, mode string) (*TamperResult, error) {
 	unlock := s.lock(stream)
 	defer unlock()
+	if err := s.Barrier(ctx); err != nil { // the row must be materialized before it can be edited
+		return nil, err
+	}
 	switch mode {
 	case "db_actor":
 		var before string
@@ -237,6 +240,13 @@ func notFound(err error) error {
 func (s *Store) Reset(ctx context.Context, stream string) error {
 	unlock := s.lock(stream)
 	defer unlock()
+	// Everything this stream acknowledged must be in PostgreSQL first, or the
+	// projector would re-create rows after the delete. The projector never
+	// takes stream locks, so waiting here cannot deadlock.
+	if err := s.Barrier(ctx); err != nil {
+		return err
+	}
+	defer s.forgetStream(stream)
 	if _, err := s.Pool.Exec(ctx, `DELETE FROM events WHERE stream_id=$1`, stream); err != nil {
 		return err
 	}

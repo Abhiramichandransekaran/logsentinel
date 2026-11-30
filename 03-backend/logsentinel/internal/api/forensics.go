@@ -19,7 +19,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request, _ *sigauth.Result
 		writeErr(w, 500, "db_error", err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"totals": t, "metrics": s.Metrics.Snapshot(s.Auth.Nonces.Len())})
+	writeJSON(w, 200, map[string]any{"totals": t, "metrics": s.Metrics.Snapshot(s.Auth.Nonces.Len()), "mmr": s.Store.MMRStatus(), "projection": s.Store.ProjectionStatus()})
 }
 
 func (s *Server) streams(w http.ResponseWriter, r *http.Request, _ *sigauth.Result) {

@@ -28,6 +28,18 @@ var schemaSQL string
 //go:embed migrations/002_users.sql
 var usersSQL string
 
+//go:embed migrations/003_mmr.sql
+var mmrSQL string
+
+//go:embed migrations/004_agent_epochs.sql
+var agentEpochsSQL string
+
+//go:embed migrations/005_projection.sql
+var projectionSQL string
+
+//go:embed migrations/006_checkpoints.sql
+var checkpointsSQL string
+
 // Store is safe for concurrent use.
 type Store struct {
 	Pool    *pgxpool.Pool
@@ -36,8 +48,40 @@ type Store struct {
 
 	locks sync.Map // stream_id -> *sync.Mutex (orders segment appends in-process)
 
+	mmr *mmrState // the Merkle Mountain Range beside PostgreSQL (v2 Module I)
+
 	segMu sync.Mutex
 	segs  map[string]*segstore.Log
+
+	// v2 Module II milestone 3: the log is authoritative (logstate.go, projector.go).
+	wal    *segstore.Log
+	pendMu sync.Mutex
+	heads  map[string]head
+	pend   pending
+	proj   *projector
+	xor    *xorLog // milestone 4: log-side XOR of entry hashes per leaf
+
+	// OnProjected, if set, receives every event once PostgreSQL holds it (in
+	// the projector goroutine, in log order): v2 Module III feeds its stream
+	// engine from here.
+	OnProjected func(links []*chain.Link)
+}
+
+// OpenPool connects without a log: for stateless API nodes (LS_ROLE=api),
+// which only read PostgreSQL (keys, agent epochs) and forward writes to the
+// log node. The log node runs the migrations.
+func OpenPool(ctx context.Context, databaseURL string) (*Store, error) {
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse DATABASE_URL: %w", err)
+	}
+	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := pool.Ping(pctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("connect to postgres: %w", err)
+	}
+	return &Store{Pool: pool, segs: map[string]*segstore.Log{}}, nil
 }
 
 // Open connects, migrates and reconciles segment files with the database.
@@ -70,11 +114,27 @@ func Open(ctx context.Context, databaseURL, dataDir string, segOpts segstore.Opt
 	if err := s.reconcileAll(ctx); err != nil {
 		return nil, err
 	}
+	if err := s.openWAL(); err != nil {
+		s.Close()
+		return nil, err
+	}
+	if err := s.openMMR(ctx); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("mmr: %w", err)
+	}
+	if err := s.openXOR(ctx, s.mmr.tree.Leaves()); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("xor log: %w", err)
+	}
+	if err := s.startProjector(ctx); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("projector: %w", err)
+	}
 	return s, nil
 }
 
 func (s *Store) migrate(ctx context.Context) error {
-	for i, sql := range []string{schemaSQL, usersSQL} {
+	for i, sql := range []string{schemaSQL, usersSQL, mmrSQL, agentEpochsSQL, projectionSQL, checkpointsSQL} {
 		if _, err := s.Pool.Exec(ctx, sql); err != nil {
 			return fmt.Errorf("migrate %03d: %w", i+1, err)
 		}
@@ -108,6 +168,16 @@ func (s *Store) migrate(ctx context.Context) error {
 
 // Close releases resources.
 func (s *Store) Close() {
+	s.proj.close() // applies what is durable, then stops
+	if err := s.CloseMMR(); err != nil {
+		slog.Warn("mmr close", "err", err)
+	}
+	if s.wal != nil {
+		_ = s.wal.Close()
+	}
+	if s.xor != nil {
+		_ = s.xor.f.Close()
+	}
 	s.segMu.Lock()
 	for _, l := range s.segs {
 		l.Close()

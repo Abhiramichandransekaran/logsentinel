@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"logsentinel/internal/checkpoint"
+	"logsentinel/internal/hlc"
 	"logsentinel/internal/store"
 	"sigauth"
 )
@@ -28,12 +30,21 @@ type Config struct {
 	CookieSecure   bool // set the Secure flag on session cookies (behind TLS)
 	TrustProxy     bool // take the client IP from the edge proxy (Cloudflare/Render) headers
 	DemoUsers      bool // seeded demo accounts are advertised on the sign-in page
+	// v2 Module II milestone 3
+	NodeName    string // reported as served_by
+	LogNodeURL  string // set on API nodes (LS_ROLE=api): forward ingest to this log node
+	InternalKey string // shared key for /internal/v2/commit between API nodes and the log node
 }
 
 // Server wires handlers to the store and the authenticator.
 type Server struct {
 	Store   *store.Store
 	Auth    *sigauth.Verifier
+	Ed      *sigauth.EdVerifier // v2 Ed25519 agents (nil: /v2/logs/ingest disabled)
+	Clock   *hlc.Clock
+	Verifiers checkpoint.Set // v2 milestone 4: checkpoint verifier public keys
+	cp        cpState
+	det       *detector // v2 Module III
 	Cfg     Config
 	Metrics *Metrics
 	limiter *loginLimiter
@@ -41,7 +52,7 @@ type Server struct {
 
 func New(st *store.Store, auth *sigauth.Verifier, cfg Config) *Server {
 	trustProxy = cfg.TrustProxy
-	return &Server{Store: st, Auth: auth, Cfg: cfg, Metrics: NewMetrics(), limiter: &loginLimiter{hits: map[string][]time.Time{}}}
+	return &Server{Store: st, Auth: auth, Cfg: cfg, Metrics: NewMetrics(), Clock: hlc.New(30 * time.Second), limiter: &loginLimiter{hits: map[string][]time.Time{}}}
 }
 
 // Handler returns the full HTTP handler.
@@ -51,6 +62,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/meta", s.meta)
 
 	mux.HandleFunc("POST /v1/logs/ingest", s.ingest)
+	mux.HandleFunc("POST /v2/logs/ingest", s.ingestV2)
+	mux.HandleFunc("POST /internal/v2/commit", s.internalCommit)
+	mux.HandleFunc("GET /internal/v2/checkpoint/pending", s.cpPending)
+	mux.HandleFunc("POST /internal/v2/checkpoint/sign", s.cpSign)
 
 	mux.HandleFunc("POST /v1/auth/login", s.login)
 	mux.HandleFunc("POST /v1/auth/logout", s.logout)
@@ -63,6 +78,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/streams", s.read(sigauth.ScopeRead, s.streams))
 	mux.HandleFunc("GET /v1/events", s.read(sigauth.ScopeRead, s.events))
 	mux.HandleFunc("GET /v1/forensics/verify", s.read(sigauth.ScopeAudit, s.verify))
+	mux.HandleFunc("GET /v2/tree/head", s.read(sigauth.ScopeAudit, s.v2Head))
+	mux.HandleFunc("GET /v2/proof/inclusion", s.read(sigauth.ScopeAudit, s.v2Inclusion))
+	mux.HandleFunc("GET /v2/proof/consistency", s.read(sigauth.ScopeAudit, s.v2Consistency))
+	mux.HandleFunc("GET /v2/leaf", s.read(sigauth.ScopeAudit, s.v2Leaf))
+	mux.HandleFunc("GET /v2/agents", s.read(sigauth.ScopeAudit, s.agents))
+	mux.HandleFunc("GET /v2/checkpoints", s.read(sigauth.ScopeAudit, s.checkpoints))
+	mux.HandleFunc("GET /v2/divergence", s.read(sigauth.ScopeAudit, s.divergence))
+	mux.HandleFunc("GET /v2/detections", s.read(sigauth.ScopeRead, s.detections))
 	mux.HandleFunc("GET /v1/forensics/anomalies", s.read(sigauth.ScopeRead, s.anomalies))
 	mux.HandleFunc("GET /v1/forensics/timeline", s.read(sigauth.ScopeRead, s.timeline))
 	mux.HandleFunc("GET /v1/whoami", s.read("", s.whoami))
@@ -118,6 +141,12 @@ func (s *Server) read(scope sigauth.Scope, h func(http.ResponseWriter, *http.Req
 			s.authFail(w, r, res, err)
 			return
 		}
+		// v2: PostgreSQL trails the log by milliseconds; reads wait for what was
+		// already acknowledged (read-your-writes).
+		if err := s.Store.Barrier(r.Context()); err != nil {
+			writeErr(w, http.StatusServiceUnavailable, "projection_lag", err.Error())
+			return
+		}
 		h(w, r, res)
 	}
 }
@@ -141,6 +170,10 @@ func (s *Server) lab(h func(http.ResponseWriter, *http.Request, *sigauth.Result,
 			s.authFail(w, r, res, err)
 			return
 		}
+		if err := s.Store.Barrier(r.Context()); err != nil {
+			writeErr(w, http.StatusServiceUnavailable, "projection_lag", err.Error())
+			return
+		}
 		h(w, r, res, body)
 	}
 }
@@ -152,6 +185,9 @@ func (s *Server) authFail(w http.ResponseWriter, r *http.Request, res *sigauth.R
 		return
 	}
 	keyID := r.Header.Get(sigauth.HeaderKeyID)
+	if keyID == "" {
+		keyID = r.Header.Get(sigauth.HeaderAgent)
+	}
 	if res != nil {
 		keyID = res.Key.ID
 	}

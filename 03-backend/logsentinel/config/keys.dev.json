@@ -4,5 +4,16 @@
     { "id": "agent-ingest", "secret": "dev-ingest-7c1e4b9a2f6d0835", "scopes": ["ingest"] },
     { "id": "analyst",      "secret": "dev-analyst-3a9f2c71e0b4d658", "scopes": ["read", "audit"], "bearer": true },
     { "id": "lab-admin",    "secret": "dev-labadmin-5e8d1f0a4c7b2963", "scopes": ["read", "audit", "lab"], "bearer": true }
+  ],
+  "_agents_comment": "v2 forward-secure agents: only the epoch-0 Ed25519 PUBLIC key is stored here. The dev seed (cmd/agent -v2 default) is e8876f2bdb4836d323eca2b996db0deeb3ad7e361147cda83b3ace69180626ce; generate real ones with: go run ./cmd/agent -keygen",
+  "agents": [
+    { "id": "agent-v2", "public_key": "7665c55eae02d7da4e8acb4f327503ed716a020cb6885d204480c5d58a0e7ba3", "scopes": ["ingest"] }
+  ],
+  "_verifiers_comment": "v2 checkpoint verifiers (3f+1 = 4, quorum 2f+1 = 3): public keys only. Dev seeds are in docker-compose.yml (LS_VERIFIER_SEED).",
+  "verifiers": [
+    { "id": "verifier-1", "public_key": "109ec9d052f1de8c13be4599f964afb9d1378decf6d8b2ec70cf2781173fa271" },
+    { "id": "verifier-2", "public_key": "f9935ad940446660b7b11b83e13a272af45ab850d1815993ca2985a94f364c99" },
+    { "id": "verifier-3", "public_key": "18cfbe3daf2c50dfdb58c0f2cedd8dc88adb0f9c8002a44d92c5afd7738e9096" },
+    { "id": "verifier-4", "public_key": "8e9430f24c6507a734272c454bc0515ecd132de75c57a59dd07ecda03f98dabd" }
   ]
 }

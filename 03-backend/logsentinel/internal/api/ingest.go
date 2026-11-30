@@ -75,6 +75,7 @@ type IngestResponse struct {
 	Timing     map[string]any    `json:"timing"`
 	ReceivedAt string            `json:"received_at"`
 	AuthKeyID  string            `json:"auth_key_id"`
+	ServedBy   string            `json:"served_by,omitempty"` // the API node that took the request
 }
 
 // ingest implements POST /v1/logs/ingest.
@@ -94,7 +95,33 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 		s.authFail(w, r, res, err)
 		return
 	}
+	req, ok := decodeIngest(w, body)
+	if !ok {
+		return
+	}
+	s.ingestBatch(w, r, started, body, req, res, provenance{keyID: res.Key.ID, maxPast: maxPast})
+}
 
+// provenance is what the server records about who sent an event.
+type provenance struct {
+	keyID   string
+	extra   map[string]any // added to payload._ls (v2: auth method and key epoch)
+	maxPast time.Duration  // how far occurred_at may lie in the past
+}
+
+func decodeIngest(w http.ResponseWriter, body []byte) (*ingestRequest, bool) {
+	var req ingestRequest
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return nil, false
+	}
+	return &req, true
+}
+
+// ingestBatch validates and stores an authenticated batch (v1 and v2).
+func (s *Server) ingestBatch(w http.ResponseWriter, r *http.Request, started time.Time, body []byte, req *ingestRequest, res *sigauth.Result, prov provenance) {
 	// 2. Idempotency-Key is mandatory for writes.
 	idem := r.Header.Get(sigauth.HeaderIdempotency)
 	if !reIdem.MatchString(idem) {
@@ -103,13 +130,6 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 3. Shape.
-	var req ingestRequest
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid_json", err.Error())
-		return
-	}
 	if !reStream.MatchString(req.StreamID) {
 		writeErr(w, http.StatusBadRequest, "invalid_stream_id", "stream_id must match "+reStream.String())
 		return
@@ -121,7 +141,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 
 	// 4. Concurrent validation + enrichment (goroutines + sync.WaitGroup).
 	t0 := time.Now()
-	evs, ferrs, workers := s.prepare(req.Events, res.Key.ID)
+	evs, ferrs, workers := s.prepare(req.Events, prov)
 	validateDur := time.Since(t0)
 	if len(ferrs) > 0 {
 		writeErrDetails(w, http.StatusBadRequest, "invalid_events", fmt.Sprintf("%d event(s) failed validation; nothing was stored", len(ferrs)), ferrs)
@@ -131,33 +151,24 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 	// 5. Atomic, idempotent append to both stores.
 	sum := sha256.Sum256(body)
 	reqHash := hex.EncodeToString(sum[:])
-	var accepted, dups int
 	scopedKey := res.Key.ID + ":" + idem // keys are namespaced per credential
-	status, respBody, replayed, err := s.Store.Ingest(r.Context(), req.StreamID, scopedKey, reqHash, evs,
-		func(o *store.IngestOutcome) (int, []byte) {
-			resp := IngestResponse{
-				StreamID: o.StreamID, Accepted: len(o.Committed), Duplicates: o.Duplicates,
-				HeadSeq: o.HeadSeq, HeadHash: o.HeadHash, Events: o.Committed,
-				ReceivedAt: canon.Time(started), AuthKeyID: res.Key.ID,
-				Timing: map[string]any{"validate_ms": msf(validateDur), "validate_workers": workers, "tx_ms": msf(o.TxDuration)},
-			}
-			if len(o.Committed) > 0 {
-				resp.FirstSeq, resp.LastSeq = o.Committed[0].Seq, o.Committed[len(o.Committed)-1].Seq
-			}
-			if len(resp.Events) > 100 {
-				resp.Events = resp.Events[:100]
-			}
-			if o.Segment != nil {
-				resp.Segment = o.Segment
-			}
-			b, _ := json.Marshal(resp)
-			st := http.StatusCreated
-			if len(o.Committed) == 0 {
-				st = http.StatusOK // everything was a duplicate
-			}
-			accepted, dups = len(o.Committed), len(o.Duplicates)
-			return st, b
-		})
+	meta := respMeta{AuthKeyID: res.Key.ID, ReceivedAt: canon.Time(started), ValidateMs: msf(validateDur), Workers: workers, Node: s.Cfg.NodeName}
+	var status int
+	var respBody []byte
+	var replayed bool
+	var err error
+	if s.Cfg.LogNodeURL != "" { // stateless API node: the log node sequences and stores
+		status, respBody, replayed, err = s.forwardCommit(r.Context(), commitRequest{Stream: req.StreamID, IdemKey: scopedKey, ReqHash: reqHash, Events: evs, Meta: meta})
+	} else {
+		status, respBody, replayed, err = s.Store.Ingest(r.Context(), req.StreamID, scopedKey, reqHash, evs,
+			func(o *store.IngestOutcome) (int, []byte) { return buildIngestResponse(o, meta) })
+	}
+	var counts struct {
+		Accepted   int      `json:"accepted"`
+		Duplicates []string `json:"duplicates"`
+	}
+	_ = json.Unmarshal(respBody, &counts)
+	accepted, dups := counts.Accepted, len(counts.Duplicates)
 	switch {
 	case errors.Is(err, store.ErrIdempotencyConflict):
 		s.Metrics.Reject(Rejection{At: time.Now().UTC(), Code: "idempotency_conflict", Status: 422, KeyID: res.Key.ID, RemoteIP: remoteIP(r), Path: r.URL.Path, Message: err.Error()})
@@ -184,7 +195,7 @@ func msf(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 
 // prepare validates, canonicalises and enriches every event using a pool of
 // goroutines. Order is preserved because each worker writes to its own index.
-func (s *Server) prepare(in []eventInput, keyID string) ([]store.NewEvent, []fieldError, int) {
+func (s *Server) prepare(in []eventInput, prov provenance) ([]store.NewEvent, []fieldError, int) {
 	out := make([]store.NewEvent, len(in))
 	errs := make([]*fieldError, len(in))
 	workers := min(runtime.NumCPU(), len(in), 16)
@@ -196,7 +207,7 @@ func (s *Server) prepare(in []eventInput, keyID string) ([]store.NewEvent, []fie
 		go func() {
 			defer wg.Done()
 			for i := range jobs {
-				ev, fe := validateEvent(in[i], keyID, now)
+				ev, fe := validateEventFrom(in[i], prov, now)
 				if fe != nil {
 					fe.Index, fe.EventID = i, in[i].EventID
 					errs[i] = fe
@@ -222,6 +233,10 @@ func (s *Server) prepare(in []eventInput, keyID string) ([]store.NewEvent, []fie
 }
 
 func validateEvent(e eventInput, keyID string, now time.Time) (store.NewEvent, *fieldError) {
+	return validateEventFrom(e, provenance{keyID: keyID, maxPast: maxPast}, now)
+}
+
+func validateEventFrom(e eventInput, prov provenance, now time.Time) (store.NewEvent, *fieldError) {
 	bad := func(field, msg string) (store.NewEvent, *fieldError) {
 		return store.NewEvent{}, &fieldError{Field: field, Message: msg}
 	}
@@ -241,8 +256,11 @@ func validateEvent(e eventInput, keyID string, now time.Time) (store.NewEvent, *
 	if err != nil {
 		return bad("occurred_at", "must be RFC 3339 (e.g. 2026-11-28T08:46:00Z)")
 	}
-	if t.After(now.Add(maxFuture)) || t.Before(now.Add(-maxPast)) {
-		return bad("occurred_at", "must be within the last 30 days and not more than 5 minutes in the future")
+	if t.After(now.Add(maxFuture)) || t.Before(now.Add(-prov.maxPast)) {
+		if prov.maxPast == maxPast {
+			return bad("occurred_at", "must be within the last 30 days and not more than 5 minutes in the future")
+		}
+		return bad("occurred_at", "must be within the last "+prov.maxPast.String()+" and not more than 5 minutes in the future")
 	}
 	if len(e.Payload) == 0 {
 		e.Payload = json.RawMessage(`{}`)
@@ -263,7 +281,10 @@ func validateEvent(e eventInput, keyID string, now time.Time) (store.NewEvent, *
 	if _, reserved := p["_ls"]; reserved {
 		return bad("payload", "key _ls is reserved for server enrichment")
 	}
-	enrich := map[string]any{"ingest_key": keyID}
+	enrich := map[string]any{"ingest_key": prov.keyID}
+	for k, v := range prov.extra {
+		enrich[k] = v
+	}
 	if ip, ok := p["source_ip"].(string); ok {
 		parsed := net.ParseIP(ip)
 		if parsed == nil {

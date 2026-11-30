@@ -14,6 +14,7 @@ FROM golang:1.27-alpine AS api
 WORKDIR /src
 COPY 01-cybersecurity/sigauth 01-cybersecurity/sigauth
 COPY 04-data-systems/segstore 04-data-systems/segstore
+COPY 04-data-systems/mmr 04-data-systems/mmr
 COPY 03-backend/logsentinel/go.mod 03-backend/logsentinel/go.sum 03-backend/logsentinel/
 WORKDIR /src/03-backend/logsentinel
 RUN go mod download

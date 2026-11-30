@@ -7,6 +7,8 @@
 //	LC 23   Merge k Sorted Lists    -> min-heap, O(N log k)
 //	LC 56   Merge Intervals         -> sort + sweep, O(n log n)
 //	LC 986  Interval List Intersections -> two pointers, O(n+m)
+//	Module IV  Out-of-order window quantile -> counted B-tree + time heaps,
+//	           O(N log K) (replaces LC 239 for the v2 detector; quantile.go)
 package algo
 
 import "container/heap"

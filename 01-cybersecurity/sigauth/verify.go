@@ -48,7 +48,8 @@ func NewVerifier(keys *Keyring, skew time.Duration) *Verifier {
 // Result describes an authenticated caller.
 type Result struct {
 	Key    *Key
-	Method string // "hmac" or "bearer"
+	Method string // "hmac", "bearer", "session" or "ed25519"
+	Epoch  uint64 // ed25519 only: the key epoch that signed the request
 }
 
 // Authenticate checks a request. body must be the exact raw bytes received.

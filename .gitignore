@@ -11,3 +11,7 @@ node_modules/
 
 # production secrets: never commit
 keys.prod.json
+
+# v2 agent key state (current epoch seed): never commit
+agent-v2.state.json
+agent-v2.state.json.tmp
